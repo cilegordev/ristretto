@@ -2,6 +2,7 @@ bin_PROGRAMS = ristretto
 
 ristretto_SOURCES = \
 	app_menu_item.c app_menu_item.h \
+	editor.c editor.h \
 	file.c file.h \
 	gnome_wallpaper_manager.c gnome_wallpaper_manager.h \
 	icon_bar.c icon_bar.h \

@@ -66,6 +66,16 @@ XDT_CHECK_PACKAGE([CAIRO], [cairo], [cairo_min_version])
 
 XDT_CHECK_OPTIONAL_PACKAGE([LIBX11], [x11], [libx11_min_version], [libx11], [Libx11 support])
 
+dnl Optional built-in crop/draw editor (replaces the external-editor button)
+AC_ARG_ENABLE([draw-editing],
+              [AS_HELP_STRING([--enable-draw-editing],
+                              [Use the built-in crop and drawing editor for the "Edit this image" button (default: disabled)])],
+              [enable_draw_editing=$enableval],
+              [enable_draw_editing=no])
+if test "x$enable_draw_editing" = "xyes"; then
+  AC_DEFINE([ENABLE_DRAW_EDITING], [1], [Define to 1 to use the built-in crop and drawing editor])
+fi
+
 AC_CHECK_HEADERS([magic.h],, [libmagic=false])
 AC_CHECK_LIB(magic, [magic_open], [MAGIC_LIBS="-lmagic"],[libmagic=false])
 AC_SUBST(MAGIC_LIBS)
@@ -112,6 +122,11 @@ if test "$libmagic" = "false"; then
 echo "  libmagic support: no"
 else
 echo "  libmagic support: yes"
+fi
+if test "x$enable_draw_editing" = "xyes"; then
+echo "  draw editing mode : yes"
+else
+echo "  draw editing mode : no"
 fi
 echo ""
 echo "The binary will be installed in $prefix/bin"

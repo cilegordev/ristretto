@@ -31,6 +31,9 @@
 #include "preferences_dialog.h"
 #include "app_menu_item.h"
 #include "print.h"
+#ifdef ENABLE_DRAW_EDITING
+#include "editor.h"
+#endif
 
 #include <gio/gdesktopappinfo.h>
 
@@ -179,7 +182,19 @@ cb_rstto_main_window_print (GtkWidget *widget,
 static void
 cb_rstto_main_window_close (GtkWidget *widget,
                             RsttoMainWindow *window);
+#ifdef ENABLE_DRAW_EDITING
 static void
+cb_rstto_main_window_edit_image (GtkWidget *widget,
+                                  RsttoMainWindow *window);
+static void
+cb_rstto_main_window_edit_done (GtkWidget *editor,
+                                gpointer user_data);
+static gboolean
+cb_rstto_main_window_delete_event (GtkWidget *widget,
+                                   GdkEvent *event,
+                                   gpointer user_data);
+#endif
+G_GNUC_UNUSED static void
 cb_rstto_main_window_edit (GtkWidget *widget,
                            RsttoMainWindow *window);
 static void
@@ -340,12 +355,21 @@ static GtkActionEntry action_entries[] =
             "<control>P", /* Keyboard shortcut */
             N_ ("Print the current image"), /* Tooltip text */
             G_CALLBACK (cb_rstto_main_window_print), },
+#ifdef ENABLE_DRAW_EDITING
+    { "edit",
+            "gtk-edit", /* Icon-name */
+            N_ ("Crop / _Draw..."), /* Label-text */
+            "<control>E", /* Keyboard shortcut */
+            N_ ("Crop or draw on this image"), /* Tooltip text */
+            G_CALLBACK (cb_rstto_main_window_edit_image), },
+#else
     { "edit",
             "gtk-edit", /* Icon-name */
             N_ ("_Edit"), /* Label-text */
             NULL, /* Keyboard shortcut */
             N_ ("Edit this image"), /* Tooltip text */
             G_CALLBACK (cb_rstto_main_window_edit), },
+#endif
     { "close",
             "window-close", /* Icon-name */
             N_ ("_Close"), /* Label-text */
@@ -776,6 +800,7 @@ struct _RsttoMainWindowPrivate
     GtkWidget             *position_menu;
     GtkWidget             *image_viewer;
     GtkWidget             *p_viewer_s_window;
+    GtkWidget             *editor;
     GtkWidget             *grid;
     GtkWidget             *t_bar_s_window;
     GtkWidget             *thumbnailbar;
@@ -845,6 +870,9 @@ rstto_main_window_init (RsttoMainWindow *window)
     /* an auto-reset pointer so that asynchronous jobs know the application state */
     app_window = window;
     g_signal_connect (window, "destroy", G_CALLBACK (gtk_widget_destroyed), &app_window);
+#ifdef ENABLE_DRAW_EDITING
+    g_signal_connect (window, "delete-event", G_CALLBACK (cb_rstto_main_window_delete_event), NULL);
+#endif
 
     gtk_window_set_title (GTK_WINDOW (window), RISTRETTO_APP_TITLE);
 
@@ -1010,6 +1038,17 @@ G_GNUC_BEGIN_IGNORE_DEPRECATIONS
                                         G_CALLBACK (cb_rstto_main_window_default_zoom), window);
 
     gtk_ui_manager_add_ui_from_string (window->priv->ui_manager, main_window_ui, main_window_ui_length, NULL);
+#ifdef ENABLE_DRAW_EDITING
+    /* "Crop / Draw..." entry at the top of the Edit menu */
+    gtk_ui_manager_add_ui (window->priv->ui_manager,
+                           gtk_ui_manager_new_merge_id (window->priv->ui_manager),
+                           "/main-menu/edit-menu", "edit-separator", NULL,
+                           GTK_UI_MANAGER_SEPARATOR, TRUE);
+    gtk_ui_manager_add_ui (window->priv->ui_manager,
+                           gtk_ui_manager_new_merge_id (window->priv->ui_manager),
+                           "/main-menu/edit-menu", "edit", "edit",
+                           GTK_UI_MANAGER_MENUITEM, TRUE);
+#endif
     window->priv->menubar = gtk_ui_manager_get_widget (window->priv->ui_manager, "/main-menu");
     window->priv->toolbar = gtk_ui_manager_get_widget (window->priv->ui_manager, "/main-toolbar");
     window->priv->image_viewer_menu = gtk_ui_manager_get_widget (window->priv->ui_manager, "/image-viewer-menu");
@@ -1364,6 +1403,23 @@ key_press_event (
 {
     GtkWindow *window = GTK_WINDOW (widget);
     RsttoMainWindow *rstto_window = RSTTO_MAIN_WINDOW (widget);
+
+#ifdef ENABLE_DRAW_EDITING
+    /* while editing, only the editor (and the widget that has focus) gets keys:
+     * no accelerators, no image navigation */
+    if (rstto_window->priv->editor != NULL)
+    {
+        if (rstto_editor_handle_key (rstto_window->priv->editor, event))
+            return TRUE;
+        if ((event->state & GDK_CONTROL_MASK)
+            && (event->keyval == GDK_KEY_q || event->keyval == GDK_KEY_Q))
+        {
+            cb_rstto_main_window_quit (widget, rstto_window);
+            return TRUE;
+        }
+        return gtk_window_propagate_key_event (window, event);
+    }
+#endif
 
     if (! gtk_window_activate_key (window, event))
     {
@@ -1733,6 +1789,9 @@ rstto_main_activate_file_menu_actions (RsttoMainWindow *window, gboolean activat
         //"/main-menu/file-menu/print",
         "/main-menu/file-menu/properties",
         "/main-menu/file-menu/close",
+#ifdef ENABLE_DRAW_EDITING
+        "/main-menu/edit-menu/edit",
+#endif
         "/main-menu/edit-menu/copy-image",
         "/main-menu/edit-menu/delete"
     };
@@ -2910,6 +2969,12 @@ cb_rstto_main_window_contents (GtkWidget *widget, RsttoMainWindow *window)
 static void
 cb_rstto_main_window_quit (GtkWidget *widget, RsttoMainWindow *window)
 {
+#ifdef ENABLE_DRAW_EDITING
+    if (window->priv->editor != NULL
+        && !rstto_editor_confirm_discard (window->priv->editor))
+        return;
+#endif
+
     gtk_widget_destroy (GTK_WIDGET (window));
 }
 
@@ -3480,6 +3545,83 @@ cb_rstto_main_window_open_recent (GtkRecentChooser *chooser, RsttoMainWindow *wi
     g_free (uri);
     g_slist_free_full (files, g_object_unref);
 }
+
+#ifdef ENABLE_DRAW_EDITING
+/**
+ * cb_rstto_main_window_edit_image:
+ * @widget:
+ * @window:
+ *
+ * Switch the main window's content area to the built-in editor (crop and
+ * freehand drawing) for the current image. No extra window is opened.
+ */
+static void
+cb_rstto_main_window_edit_image (GtkWidget *widget, RsttoMainWindow *window)
+{
+    RsttoFile *r_file;
+    GtkWidget *editor;
+
+    if (window->priv->editor != NULL)
+        return;
+
+    r_file = rstto_image_list_iter_get_file (window->priv->iter);
+    if (r_file == NULL)
+        return;
+
+    if (window->priv->playing)
+        cb_rstto_main_window_pause (GTK_WIDGET (window), window);
+
+    editor = rstto_editor_new (r_file, cb_rstto_main_window_edit_done, window);
+    if (editor == NULL)
+        return;
+
+    window->priv->editor = editor;
+    gtk_widget_set_hexpand (editor, TRUE);
+    gtk_widget_set_vexpand (editor, TRUE);
+
+    /* swap the viewer for the editor in the same grid cell */
+    gtk_widget_hide (window->priv->p_viewer_s_window);
+    gtk_grid_attach (GTK_GRID (window->priv->grid), editor, 2, 2, 1, 1);
+    gtk_widget_show (editor);
+
+    /* nothing else may change the image while it is being edited */
+    gtk_widget_set_sensitive (window->priv->menubar, FALSE);
+    gtk_widget_set_sensitive (window->priv->toolbar, FALSE);
+    gtk_widget_set_sensitive (window->priv->t_bar_s_window, FALSE);
+}
+
+/* Closing the window while editing: warn about unsaved edits. */
+static gboolean
+cb_rstto_main_window_delete_event (GtkWidget *widget, GdkEvent *event, gpointer user_data)
+{
+    RsttoMainWindow *window = RSTTO_MAIN_WINDOW (widget);
+
+    if (window->priv->editor != NULL
+        && !rstto_editor_confirm_discard (window->priv->editor))
+        return TRUE;   /* keep the window open */
+
+    return FALSE;
+}
+
+static void
+cb_rstto_main_window_edit_done (GtkWidget *editor, gpointer user_data)
+{
+    RsttoMainWindow *window = user_data;
+
+    if (window->priv->editor != editor)
+        return;
+
+    gtk_widget_destroy (editor);
+    window->priv->editor = NULL;
+
+    gtk_widget_show (window->priv->p_viewer_s_window);
+    gtk_widget_set_sensitive (window->priv->menubar, TRUE);
+    gtk_widget_set_sensitive (window->priv->toolbar, TRUE);
+    gtk_widget_set_sensitive (window->priv->t_bar_s_window, TRUE);
+    gtk_widget_grab_focus (window->priv->image_viewer);
+}
+
+#endif /* ENABLE_DRAW_EDITING */
 
 /**
  * cb_rstto_main_window_save_copy:
